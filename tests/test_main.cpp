@@ -1,7 +1,5 @@
 #include "test_framework.hpp"
 
-#include "common/log.hpp"
-
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
@@ -52,6 +50,6 @@ int run_all(int argc, char **argv) {
 } // namespace cpdm::test
 
 int main(int argc, char **argv) {
-    cpdm::init_logging(true);
+    (void)argc;
     return cpdm::test::run_all(argc, argv);
 }
