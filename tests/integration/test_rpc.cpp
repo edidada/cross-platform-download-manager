@@ -12,6 +12,7 @@
 
 using namespace cpdm;
 using namespace std::chrono;
+using cpdm::test::TestHttpServer;
 
 namespace {
 
@@ -56,13 +57,13 @@ TEST(rpc_round_trip_and_authentication) {
         rpc_call(url, "wrong-token", "cpdm.getGlobalStats", nlohmann::json::object());
     CHECK(!unauthorized.ok());
 
-    nlohmann::json options;
-    options["filename"] = "rpc.bin";
-    options["maxSegments"] = 2;
-    options["overwrite"] = true;
+    nlohmann::json json_options;
+    json_options["filename"] = "rpc.bin";
+    json_options["maxSegments"] = 2;
+    json_options["overwrite"] = true;
     nlohmann::json params;
     params["url"] = http_server.url();
-    params["options"] = options;
+    params["options"] = json_options;
     auto added = rpc_call(url, "secret-token", "cpdm.add", params);
     CHECK(added.ok());
     CHECK(added.value().contains("taskId"));

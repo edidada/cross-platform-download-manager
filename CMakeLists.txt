@@ -20,6 +20,11 @@ include(FetchContent)
 find_package(CURL REQUIRED)
 find_package(Threads REQUIRED)
 
+if(WIN32)
+    # Keep windows.h from replacing std::min/std::max with macros.
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+
 if(CPDM_ENABLE_SANITIZERS)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)

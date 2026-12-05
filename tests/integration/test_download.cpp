@@ -15,6 +15,7 @@
 
 using namespace cpdm;
 using namespace std::chrono;
+using cpdm::test::TestHttpServer;
 
 namespace {
 
