@@ -133,7 +133,7 @@ target_compile_definitions(cpdm_abi PRIVATE CPDM_BUILDING_LIBRARY)
 target_link_libraries(cpdm_abi PRIVATE cpdm_core)
 # cpdm_core also compiles cpdm_api.cpp for the static library; the shared
 # library additionally exposes the C ABI to external callers.
-set_target_properties(cpdm_abi PROPERTIES OUTPUT_NAME cpdm)
+set_target_properties(cpdm_abi PROPERTIES OUTPUT_NAME cpdm PDB_NAME cpdm_abi)
 
 # ---------------------------------------------------------------- CLI
 add_executable(cpdm apps/cli/main.cpp)
