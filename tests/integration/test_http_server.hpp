@@ -8,7 +8,6 @@
 #include <cctype>
 #include <chrono>
 #include <cstdint>
-#include <iostream>
 #include <map>
 #include <mutex>
 #include <string>
@@ -149,14 +148,6 @@ private:
         if (request_line.rfind("GET ", 0) != 0 && request_line.rfind("HEAD ", 0) != 0) {
             send_text(client, 405, "Method Not Allowed", "");
             return;
-        }
-        {
-            auto range_debug = headers.find("range");
-            std::cerr << "[test-http] " << request_line
-                      << " range="
-                      << (range_debug == headers.end() ? std::string("<none>")
-                                                       : range_debug->second)
-                      << '\n';
         }
         if (config_.force_status != 0) {
             send_text(client, config_.force_status, "Forced", "");
