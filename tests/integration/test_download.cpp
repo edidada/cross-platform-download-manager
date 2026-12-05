@@ -123,7 +123,7 @@ std::vector<char> read_file(const std::filesystem::path &path) {
 } // namespace
 
 TEST(integration_multi_segment_download) {
-    auto payload = make_payload(2u * 1024u * 1024u);
+    auto payload = make_payload(8u * 1024u * 1024u);
     TestHttpServer server({payload, true, false, true, 0, 0});
     auto started = server.start();
     CHECK(started.ok());

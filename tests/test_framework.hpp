@@ -41,6 +41,7 @@ void check_ne(const A &actual, const B &expected, const char *actual_expression,
 inline void check_near(double actual, double expected, double epsilon,
                        const char *actual_expression, const char *expected_expression,
                        const char *file, int line) {
+    (void)expected_expression;
     double difference = actual - expected;
     if (difference < 0) {
         difference = -difference;

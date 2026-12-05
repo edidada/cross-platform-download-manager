@@ -1455,6 +1455,11 @@ struct Engine::Impl {
 
     void finalize_probe(Task &task, const http::ResponseMeta &meta) {
         int status = meta.status;
+        spdlog::debug("probe task {}: status={} content_range={} valid={} begin={} "
+                      "total_known={} total={}",
+                      task.id, status, meta.has_content_range,
+                      meta.content_range_valid, meta.range_begin, meta.total_known,
+                      meta.total);
         if (status == 206 && meta.content_range_valid && meta.total_known &&
             meta.range_begin == 0) {
             uint64_t total = meta.total;
