@@ -26,7 +26,7 @@ jobs:
             cc: clang
             cxx: clang++
           - name: macOS AppleClang
-            os: macos-13
+            os: macos-15-intel
             cc: clang
             cxx: clang++
     runs-on: ${{ matrix.os }}
