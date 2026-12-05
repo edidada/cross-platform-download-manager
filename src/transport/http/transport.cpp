@@ -22,7 +22,8 @@ std::string trim(std::string_view text) {
         ++begin;
     }
     while (end > begin &&
-           (text[end - 1] == ' ' || text[end - 1] == '\t' || text[end - 1] == '\r')) {
+           (text[end - 1] == ' ' || text[end - 1] == '\t' || text[end - 1] == '\r' ||
+            text[end - 1] == '\n')) {
         --end;
     }
     return std::string(text.substr(begin, end - begin));
