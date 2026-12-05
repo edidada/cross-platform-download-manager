@@ -72,7 +72,7 @@ void parse_header_line(std::string_view line, ResponseMeta &meta) {
         meta.has_content_range = true;
         meta.content_range_valid = false;
         meta.total_known = false;
-        /* Accept "bytes <begin>-<end>/<total>" and "bytes */<total>". */
+        /* Accept the ranged form and the unsatisfied form with a star span. */
         auto range_start = value.find("bytes");
         if (range_start == std::string::npos) {
             return;
