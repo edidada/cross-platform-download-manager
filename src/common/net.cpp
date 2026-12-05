@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <csignal>
 #include <cstring>
 #include <mutex>
 #include <sstream>
@@ -64,6 +65,12 @@ bool startup() {
     });
     return ok;
 #else
+    static std::once_flag once;
+    std::call_once(once, [] {
+        // macOS has no MSG_NOSIGNAL; ignore SIGPIPE for the whole process so a
+        // peer closing a socket cannot terminate the daemon or the tests.
+        std::signal(SIGPIPE, SIG_IGN);
+    });
     return true;
 #endif
 }
