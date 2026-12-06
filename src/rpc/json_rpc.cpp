@@ -5,6 +5,8 @@
 
 #include <cstdint>
 #include <exception>
+#include <limits>
+#include <optional>
 #include <string>
 
 namespace cpdm {
@@ -52,6 +54,47 @@ uint64_t parse_task_id(const nlohmann::json &params) {
         return static_cast<uint64_t>(signed_value);
     }
     throw RpcException{-32602, "taskId must be a string or number"};
+}
+
+std::optional<uint64_t> unsigned_number(const nlohmann::json &value) {
+    if (value.is_number_unsigned()) {
+        return value.get<uint64_t>();
+    }
+    if (value.is_number_integer()) {
+        auto signed_value = value.get<int64_t>();
+        if (signed_value >= 0) {
+            return static_cast<uint64_t>(signed_value);
+        }
+        return std::nullopt;
+    }
+    if (value.is_number_float()) {
+        double number = value.get<double>();
+        if (number >= 0 && number <= 9007199254740992.0) {
+            return static_cast<uint64_t>(number);
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<int> signed_number(const nlohmann::json &value) {
+    if (value.is_number_integer()) {
+        return static_cast<int>(value.get<int64_t>());
+    }
+    if (value.is_number_unsigned()) {
+        auto number = value.get<uint64_t>();
+        if (number <= static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+            return static_cast<int>(number);
+        }
+        return std::nullopt;
+    }
+    if (value.is_number_float()) {
+        double number = value.get<double>();
+        if (number >= static_cast<double>(std::numeric_limits<int>::min()) &&
+            number <= static_cast<double>(std::numeric_limits<int>::max())) {
+            return static_cast<int>(number);
+        }
+    }
+    return std::nullopt;
 }
 
 const nlohmann::json &object_params(const nlohmann::json &params) {
@@ -137,14 +180,21 @@ nlohmann::json RpcDispatcher::dispatch(const std::string &method,
             if (options.contains("filename") && options["filename"].is_string()) {
                 spec.filename = options["filename"].get<std::string>();
             }
-            if (options.contains("maxSegments") && options["maxSegments"].is_number_unsigned()) {
-                spec.max_segments = options["maxSegments"].get<uint32_t>();
+            if (options.contains("maxSegments")) {
+                if (auto number = unsigned_number(options["maxSegments"]); number.has_value()) {
+                    spec.max_segments = static_cast<uint32_t>(*number);
+                }
             }
-            if (options.contains("speedLimitBps") && options["speedLimitBps"].is_number_unsigned()) {
-                spec.speed_limit_bps = options["speedLimitBps"].get<uint64_t>();
+            if (options.contains("speedLimitBps")) {
+                if (auto number = unsigned_number(options["speedLimitBps"]);
+                    number.has_value()) {
+                    spec.speed_limit_bps = *number;
+                }
             }
-            if (options.contains("priority") && options["priority"].is_number_integer()) {
-                spec.priority = options["priority"].get<int>();
+            if (options.contains("priority")) {
+                if (auto number = signed_number(options["priority"]); number.has_value()) {
+                    spec.priority = *number;
+                }
             }
             if (options.contains("sha256") && options["sha256"].is_string()) {
                 spec.expected_sha256 = options["sha256"].get<std::string>();
@@ -195,8 +245,10 @@ nlohmann::json RpcDispatcher::dispatch(const std::string &method,
             state = object["state"].get<std::string>();
         }
         size_t limit = 0;
-        if (object.contains("limit") && object["limit"].is_number_unsigned()) {
-            limit = object["limit"].get<size_t>();
+        if (object.contains("limit")) {
+            if (auto number = unsigned_number(object["limit"]); number.has_value()) {
+                limit = static_cast<size_t>(*number);
+            }
         }
         auto result = engine_.list(std::move(state), limit);
         if (!result) {

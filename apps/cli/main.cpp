@@ -365,6 +365,7 @@ Usage:
   cpdm daemon [--bind 127.0.0.1] [--port 6800] [--token TOKEN] [--data-dir DIR]
   cpdm add URL [--output DIR] [--name NAME] [--segments N] [--limit BPS]
                [--priority N] [--sha256 HEX] [--overwrite] [--rpc]
+  cpdm add --torrent FILE.torrent [--output DIR] [--limit BPS] [--rpc]
   cpdm list [STATE] [--limit N]
   cpdm status ID
   cpdm pause|resume|cancel ID

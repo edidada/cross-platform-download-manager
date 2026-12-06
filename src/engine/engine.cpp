@@ -1071,14 +1071,14 @@ struct Engine::Impl {
             return make_error(ErrorCode::NotFound, "task " + std::to_string(id) + " not found");
         }
         if (json.contains("speedLimitBps") && json["speedLimitBps"].is_number()) {
-            task->speed_limit = json["speedLimitBps"].get<uint64_t>();
+            task->speed_limit = static_cast<uint64_t>(json["speedLimitBps"].get<double>());
             bandwidth->set_task_limit(task->id, task->speed_limit);
         }
-        if (json.contains("priority") && json["priority"].is_number_integer()) {
-            task->priority = json["priority"].get<int>();
+        if (json.contains("priority") && json["priority"].is_number()) {
+            task->priority = static_cast<int>(json["priority"].get<double>());
         }
-        if (json.contains("maxSegments") && json["maxSegments"].is_number_unsigned()) {
-            task->spec.max_segments = json["maxSegments"].get<uint32_t>();
+        if (json.contains("maxSegments") && json["maxSegments"].is_number()) {
+            task->spec.max_segments = static_cast<uint32_t>(json["maxSegments"].get<double>());
         }
         task->updated_at = unix_time_ms();
         persist(*task);
@@ -1087,7 +1087,8 @@ struct Engine::Impl {
 
     Result<void> do_set_global_options(const nlohmann::json &json) {
         if (json.contains("globalLimitBps") && json["globalLimitBps"].is_number()) {
-            options.global_limit_bps = json["globalLimitBps"].get<uint64_t>();
+            options.global_limit_bps =
+                static_cast<uint64_t>(json["globalLimitBps"].get<double>());
             bandwidth->set_global_limit(options.global_limit_bps);
         }
         return Result<void>();
