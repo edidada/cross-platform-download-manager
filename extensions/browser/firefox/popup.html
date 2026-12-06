@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CPDM</title>
+  <style>
+    body { font: 13px system-ui, sans-serif; width: 360px; margin: 0; padding: 12px; color: #1b1b1b; }
+    h1 { font-size: 15px; margin: 0 0 8px; }
+    input[type=url] { width: 100%; box-sizing: border-box; padding: 6px; margin-bottom: 6px; }
+    button { padding: 5px 10px; cursor: pointer; }
+    .row { display: flex; gap: 6px; align-items: center; }
+    .status { margin: 8px 0; min-height: 18px; color: #555; }
+    .status.error { color: #b00020; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    td, th { padding: 3px 4px; text-align: left; border-bottom: 1px solid #eee; }
+    th { font-weight: 600; color: #666; }
+    .bar { height: 4px; background: #ddd; border-radius: 2px; overflow: hidden; }
+    .bar span { display: block; height: 100%; background: #1769aa; }
+    .small { font-size: 11px; color: #777; }
+  </style>
+</head>
+<body>
+  <h1>CPDM Download Manager</h1>
+  <input id="url" type="url" placeholder="https://example.com/file.zip" autofocus>
+  <div class="row">
+    <button id="add">Download</button>
+    <button id="options">Settings</button>
+    <button id="refresh">Refresh</button>
+  </div>
+  <div id="status" class="status"></div>
+  <div class="small" id="summary"></div>
+  <table>
+    <thead><tr><th>Task</th><th>Progress</th><th>State</th></tr></thead>
+    <tbody id="tasks"></tbody>
+  </table>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -30,12 +30,29 @@ TEST(uri_handles_ipv6_and_missing_path) {
 }
 
 TEST(uri_rejects_bad_input) {
-    CHECK(!parse_url("ftp://example.com/file").ok());
     CHECK(!parse_url("example.com/file").ok());
     CHECK(!parse_url("http://").ok());
     CHECK(!parse_url("http://example.com/a\r\nX: y").ok());
     CHECK(!parse_url("http://example.com:99999/").ok());
     CHECK(!parse_url("file:///etc/passwd").ok());
+    CHECK(!parse_url("gopher://example.com/file").ok());
+}
+
+TEST(uri_accepts_transfer_protocols) {
+    auto ftp = parse_url("ftp://example.com/file.iso");
+    CHECK(ftp.ok());
+    CHECK_EQ(ftp.value().scheme, std::string("ftp"));
+    CHECK_EQ(ftp.value().port, uint16_t(21));
+
+    auto sftp = parse_url("sftp://example.com:2222/file.iso");
+    CHECK(sftp.ok());
+    CHECK_EQ(sftp.value().scheme, std::string("sftp"));
+    CHECK_EQ(sftp.value().port, uint16_t(2222));
+
+    auto ftps = parse_url("ftps://example.com/file");
+    CHECK(ftps.ok());
+    CHECK(ftps.value().secure);
+    CHECK_EQ(ftps.value().port, uint16_t(990));
 }
 
 TEST(uri_filename_derivation) {

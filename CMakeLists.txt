@@ -78,6 +78,7 @@ add_library(SQLite::SQLite3 ALIAS cpdm_sqlite3)
 add_library(cpdm_core STATIC)
 target_sources(cpdm_core PRIVATE
     src/common/log.cpp
+    src/common/native_messaging.cpp
     src/common/net.cpp
     src/common/sha1.cpp
     src/common/sha256.cpp
@@ -148,12 +149,23 @@ else()
     target_compile_options(cpdm PRIVATE -Wall -Wextra)
 endif()
 
+# ---------------------------------------------------------------- native messaging host
+add_executable(cpdm-native-host apps/native-host/main.cpp)
+target_include_directories(cpdm-native-host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(cpdm-native-host PRIVATE cpdm_core)
+if(MSVC)
+    target_compile_options(cpdm-native-host PRIVATE /W3 /permissive- /utf-8)
+else()
+    target_compile_options(cpdm-native-host PRIVATE -Wall -Wextra)
+endif()
+
 # ---------------------------------------------------------------- tests
 if(CPDM_BUILD_TESTS)
     enable_testing()
     add_executable(cpdm_tests
         tests/test_main.cpp
         tests/unit/test_bencode.cpp
+        tests/unit/test_native_messaging.cpp
         tests/unit/test_planner.cpp
         tests/unit/test_retry.cpp
         tests/unit/test_sha1.cpp

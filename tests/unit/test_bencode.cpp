@@ -5,7 +5,7 @@ using namespace cpdm;
 using namespace cpdm::bencode;
 
 TEST(bencode_parses_integers_strings_lists_dicts) {
-    auto document = parse("d3:bar4:spam3:fooi42e4:listl1:a1:be5:emptyde");
+    auto document = parse("d3:bar4:spam5:emptyde4:listl1:a1:be3:fooi42ee");
     CHECK(document.ok());
     const Value &root = document.value().root;
     CHECK(root.is_dict());

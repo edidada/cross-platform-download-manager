@@ -65,7 +65,9 @@ Result<TorrentMeta> parse_torrent_bytes(std::string_view data, std::string sourc
 
     TorrentMeta meta;
     meta.source = std::move(source);
-    meta.name = sanitize_filename(info->string_or(""));
+    const auto *name_value = info->find("name");
+    meta.name = sanitize_filename(name_value != nullptr ? name_value->string_or("")
+                                                        : std::string());
     if (meta.name.empty()) {
         return make_error(ErrorCode::InvalidArgument, "torrent has an empty name");
     }

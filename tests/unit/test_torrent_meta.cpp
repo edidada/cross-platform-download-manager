@@ -109,9 +109,9 @@ TEST(torrent_meta_multi_file_offsets) {
 }
 
 TEST(torrent_meta_rejects_unsafe_paths) {
-    std::vector<std::string> hashes(1, std::string(20, '\x22'));
-    std::string encoded =
-        make_torrent("evil", 16384, hashes, {{"../escape.bin", 10000}});
+    std::vector<std::string> hashes(2, std::string(20, '\x22'));
+    std::string encoded = make_torrent(
+        "evil", 16384, hashes, {{"../escape.bin", 10000}, {"safe.bin", 10000}});
     CHECK(!bt::parse_torrent_bytes(encoded).ok());
 }
 
