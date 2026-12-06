@@ -32,12 +32,13 @@ public:
 
     TestBitTorrentSwarm(std::vector<char> payload, uint64_t piece_length,
                         std::string name, std::vector<FileSpec> files,
-                        std::filesystem::path torrent_path)
+                        std::filesystem::path torrent_path, int delay_ms = 0)
         : payload_(std::move(payload)),
           piece_length_(piece_length),
           name_(std::move(name)),
           files_(std::move(files)),
-          torrent_path_(std::move(torrent_path)) {}
+          torrent_path_(std::move(torrent_path)),
+          delay_ms_(delay_ms) {}
 
     ~TestBitTorrentSwarm() { stop(); }
 
@@ -323,6 +324,10 @@ private:
                 std::memcpy(message.data() + 13,
                             payload_.data() + piece_offset + begin, block);
                 send_all(client, message.data(), message.size());
+                if (delay_ms_ > 0) {
+                    std::this_thread::sleep_for(
+                        std::chrono::milliseconds(delay_ms_));
+                }
             }
         }
     }
@@ -332,6 +337,7 @@ private:
     std::string name_;
     std::vector<FileSpec> files_;
     std::filesystem::path torrent_path_;
+    int delay_ms_ = 0;
     net::TcpListener tracker_listener_;
     net::TcpListener peer_listener_;
     std::thread tracker_thread_;

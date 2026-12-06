@@ -115,6 +115,39 @@ TEST(integration_bittorrent_single_file) {
     CHECK_EQ(hash_of(output), hash_of(payload));
 }
 
+TEST(integration_bittorrent_pause_resume) {
+    constexpr uint64_t piece_length = 16 * 1024;
+    auto payload = make_payload(64 * piece_length, 211);
+    TempDir dir;
+    TestBitTorrentSwarm swarm(payload, piece_length, "paused.bin",
+                              {{"paused.bin", payload.size()}},
+                              dir.path / "paused.torrent", 10);
+    auto started = swarm.start();
+    CHECK(started.ok());
+
+    Engine engine(test_options(dir));
+    TaskSpec spec;
+    spec.torrent_path = swarm.torrent_path().string();
+    spec.url = spec.torrent_path;
+    spec.overwrite = true;
+    auto added = engine.add(spec);
+    CHECK(added.ok());
+
+    auto running = wait_for(engine, added.value(), {"RUNNING", "COMPLETED", "FAILED"}, 30000);
+    CHECK_EQ(running["state"].get<std::string>(), std::string("RUNNING"));
+    std::this_thread::sleep_for(milliseconds(120));
+    CHECK(engine.pause(added.value()).ok());
+    auto paused = wait_for(engine, added.value(), {"PAUSED", "COMPLETED"}, 30000);
+    CHECK_EQ(paused["state"].get<std::string>(), std::string("PAUSED"));
+    CHECK(paused.value("committedBytes", static_cast<uint64_t>(0)) > 0);
+
+    CHECK(engine.resume(added.value()).ok());
+    auto completed = wait_for(engine, added.value(), {"COMPLETED", "FAILED"}, 90000);
+    CHECK_EQ(completed["state"].get<std::string>(), std::string("COMPLETED"));
+    auto output = read_file(dir.path / "downloads" / "paused.bin");
+    CHECK_EQ(hash_of(output), hash_of(payload));
+}
+
 TEST(integration_bittorrent_multi_file) {
     constexpr uint64_t piece_length = 16 * 1024;
     auto payload = make_payload(40000, 137);
