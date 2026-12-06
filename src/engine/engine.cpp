@@ -11,6 +11,7 @@
 #include "segment/planner.hpp"
 #include "storage/disk_writer.hpp"
 #include "storage/writer_pool.hpp"
+#include "transport/bittorrent/session.hpp"
 #include "transport/bittorrent/torrent_meta.hpp"
 #include "transport/http/transport.hpp"
 
@@ -86,6 +87,7 @@ struct Task {
     int generation = 1;
     std::vector<SegmentState> segments;
     std::vector<std::unique_ptr<Transfer>> transfers;
+    std::shared_ptr<bt::TorrentSession> bt_session;
     std::shared_ptr<DiskWriter> writer;
     std::filesystem::path part_path;
     std::filesystem::path final_path;
@@ -451,6 +453,22 @@ struct Engine::Impl {
         return it == tasks.end() ? nullptr : it->second.get();
     }
 
+    void post_event(std::function<void()> fn) {
+        if (stopping.load()) {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(command_mutex);
+            if (stopping.load()) {
+                return;
+            }
+            commands.push_back(std::move(fn));
+        }
+        if (multi != nullptr) {
+            curl_multi_wakeup(multi);
+        }
+    }
+
     void on_writer_result(WriterResult result) {
         {
             std::lock_guard<std::mutex> lock(result_mutex);
@@ -511,6 +529,14 @@ struct Engine::Impl {
     }
 
     void shutdown_cleanup() {
+        for (auto &[id, task] : tasks) {
+            (void)id;
+            if (task->bt_session) {
+                task->bt_session->request_stop(true);
+                task->bt_session->wait();
+                task->bt_session.reset();
+            }
+        }
         for (auto &[id, task] : tasks) {
             (void)id;
             abort_all_transfers(*task);
@@ -717,8 +743,7 @@ struct Engine::Impl {
         }
         std::string name;
         if (protocol == Protocol::BitTorrent) {
-            name = spec.filename.empty() ? torrent_meta.name
-                                         : sanitize_filename(spec.filename);
+            name = torrent_meta.name;
         } else {
             name = spec.filename.empty() ? filename_from_url(spec.url)
                                          : sanitize_filename(spec.filename);
@@ -829,6 +854,18 @@ struct Engine::Impl {
         if (task->state == TaskState::Canceling) {
             return make_error(ErrorCode::Conflict, "task is being canceled");
         }
+        if (task->protocol == Protocol::BitTorrent) {
+            task->state = TaskState::Pausing;
+            task->updated_at = unix_time_ms();
+            persist(*task);
+            if (task->bt_session) {
+                task->bt_session->request_stop(true);
+            } else {
+                task->state = TaskState::Paused;
+                persist(*task);
+            }
+            return Result<void>();
+        }
         task->state = TaskState::Pausing;
         task->pause_flush_done = false;
         task->updated_at = unix_time_ms();
@@ -873,6 +910,19 @@ struct Engine::Impl {
         task.state = TaskState::Canceling;
         task.cancel_flush_done = false;
         task.updated_at = unix_time_ms();
+        if (task.protocol == Protocol::BitTorrent) {
+            persist(task);
+            if (task.bt_session) {
+                task.bt_session->request_stop(false);
+            } else {
+                task.state = TaskState::Canceled;
+                persist(task);
+                if (task.remove_after_close) {
+                    schedule_erase(task.id);
+                }
+            }
+            return;
+        }
         abort_all_transfers(task);
         advance_canceling(task);
         persist(task);
@@ -909,7 +959,11 @@ struct Engine::Impl {
             std::filesystem::remove(task->final_path, ec);
         }
         std::error_code part_ec;
-        std::filesystem::remove(task->part_path, part_ec);
+        if (task->protocol == Protocol::BitTorrent) {
+            std::filesystem::remove_all(task->part_path, part_ec);
+        } else {
+            std::filesystem::remove(task->part_path, part_ec);
+        }
         if (bandwidth) {
             bandwidth->remove_task(task->id);
         }
@@ -1093,7 +1147,8 @@ struct Engine::Impl {
 
         for (const auto &[id, task] : tasks) {
             (void)id;
-            if (task->state == TaskState::Running && task->range_supported &&
+            if (task->state == TaskState::Running &&
+                task->protocol != Protocol::BitTorrent && task->range_supported &&
                 !task->segments.empty()) {
                 pump_segments(*task, global_requests, per_host);
             }
@@ -1859,7 +1914,187 @@ struct Engine::Impl {
     }
 
     void start_bittorrent(Task &task) {
-        fail_task(task, "BT_UNAVAILABLE", "BitTorrent session is not initialized");
+        auto parsed = bt::parse_torrent_file(task.torrent_path);
+        if (!parsed) {
+            fail_task(task, "TORRENT", parsed.error().message);
+            return;
+        }
+        bt::TorrentMeta meta = std::move(parsed.value());
+        task.total_size = meta.total_size;
+        task.size_known = true;
+        task.unknown_length = false;
+        if (task.segments.size() != meta.piece_count()) {
+            task.segments.clear();
+            for (size_t index = 0; index < meta.piece_count(); ++index) {
+                SegmentState piece;
+                piece.index = index;
+                piece.begin = static_cast<uint64_t>(index) * meta.piece_length;
+                piece.end = piece.begin + meta.piece_size(index);
+                piece.durable_next = piece.begin;
+                piece.written_next = piece.begin;
+                piece.received_next = piece.begin;
+                task.segments.push_back(piece);
+            }
+            persist(task);
+        }
+        std::vector<bool> verified(meta.piece_count(), false);
+        for (size_t index = 0; index < task.segments.size(); ++index) {
+            verified[index] = task.segments[index].durable_next >= task.segments[index].end;
+        }
+
+        uint64_t task_id = task.id;
+        int generation = task.generation;
+        bt::TorrentCallbacks callbacks;
+        callbacks.started = [this, task_id, generation] {
+            post_event([this, task_id, generation] {
+                handle_bt_started(task_id, generation);
+            });
+        };
+        callbacks.progress = [this, task_id, generation](uint64_t downloaded) {
+            post_event([this, task_id, generation, downloaded] {
+                handle_bt_progress(task_id, generation, downloaded);
+            });
+        };
+        callbacks.durable = [this, task_id,
+                             generation](std::vector<uint32_t> verified_pieces,
+                                         uint64_t downloaded) {
+            post_event([this, task_id, generation,
+                        pieces = std::move(verified_pieces), downloaded]() mutable {
+                handle_bt_durable(task_id, generation, std::move(pieces), downloaded);
+            });
+        };
+        callbacks.completed = [this, task_id, generation] {
+            post_event([this, task_id, generation] {
+                handle_bt_completed(task_id, generation);
+            });
+        };
+        callbacks.failed = [this, task_id, generation](std::string code,
+                                                       std::string message) {
+            post_event([this, task_id, generation, code = std::move(code),
+                        message = std::move(message)]() mutable {
+                handle_bt_failed(task_id, generation, std::move(code), std::move(message));
+            });
+        };
+        callbacks.stopped = [this, task_id, generation](bool paused) {
+            post_event([this, task_id, generation, paused] {
+                handle_bt_stopped(task_id, generation, paused);
+            });
+        };
+
+        std::error_code ec;
+        task.has_part_file = std::filesystem::exists(task.part_path, ec);
+        auto session = std::make_shared<bt::TorrentSession>(
+            std::move(meta), task.final_path.parent_path(), task.overwrite,
+            std::move(verified), std::move(callbacks));
+        task.bt_session = session;
+        persist(task);
+        session->start();
+    }
+
+    void handle_bt_started(uint64_t id, int generation) {
+        Task *task = find_task(id);
+        if (task == nullptr || task->generation != generation) {
+            return;
+        }
+        if (task->state == TaskState::Pausing || task->state == TaskState::Canceling) {
+            if (task->bt_session) {
+                task->bt_session->request_stop(task->state == TaskState::Pausing);
+            }
+            return;
+        }
+        task->state = TaskState::Running;
+        task->updated_at = unix_time_ms();
+        persist(*task);
+        spdlog::info("torrent task {} started", id);
+    }
+
+    void handle_bt_progress(uint64_t id, int generation, uint64_t downloaded) {
+        Task *task = find_task(id);
+        if (task == nullptr || task->generation != generation) {
+            return;
+        }
+        task->received = downloaded;
+    }
+
+    void handle_bt_durable(uint64_t id, int generation,
+                           std::vector<uint32_t> verified, uint64_t downloaded) {
+        Task *task = find_task(id);
+        if (task == nullptr || task->generation != generation) {
+            return;
+        }
+        std::sort(verified.begin(), verified.end());
+        size_t cursor = 0;
+        for (size_t index = 0; index < task->segments.size(); ++index) {
+            while (cursor < verified.size() && verified[cursor] < index) {
+                ++cursor;
+            }
+            const bool done = cursor < verified.size() && verified[cursor] == index;
+            auto &segment = task->segments[index];
+            segment.durable_next = done ? segment.end : segment.begin;
+            segment.written_next = segment.durable_next;
+            segment.received_next = segment.durable_next;
+        }
+        task->received = downloaded;
+        task->updated_at = unix_time_ms();
+        persist(*task);
+    }
+
+    void handle_bt_completed(uint64_t id, int generation) {
+        Task *task = find_task(id);
+        if (task == nullptr || task->generation != generation) {
+            return;
+        }
+        task->bt_session.reset();
+        for (auto &segment : task->segments) {
+            segment.durable_next = segment.end;
+            segment.written_next = segment.end;
+            segment.received_next = segment.end;
+        }
+        task->has_part_file = false;
+        task->state = TaskState::Verifying;
+        task->state = TaskState::Finalizing;
+        task->state = TaskState::Completed;
+        task->updated_at = unix_time_ms();
+        persist(*task);
+        if (bandwidth) {
+            bandwidth->remove_task(task->id);
+        }
+        spdlog::info("torrent task {} completed: {}", id,
+                     path_to_utf8(task->final_path));
+    }
+
+    void handle_bt_failed(uint64_t id, int generation, std::string code,
+                          std::string message) {
+        Task *task = find_task(id);
+        if (task == nullptr || task->generation != generation) {
+            return;
+        }
+        task->bt_session.reset();
+        fail_task(*task, code, message);
+    }
+
+    void handle_bt_stopped(uint64_t id, int generation, bool paused) {
+        (void)paused;
+        Task *task = find_task(id);
+        if (task == nullptr || task->generation != generation) {
+            return;
+        }
+        task->bt_session.reset();
+        if (task->state == TaskState::Canceling) {
+            task->state = TaskState::Canceled;
+            task->updated_at = unix_time_ms();
+            persist(*task);
+            if (task->remove_after_close) {
+                schedule_erase(task->id);
+            }
+            return;
+        }
+        if (!is_terminal(task->state)) {
+            task->state = TaskState::Paused;
+            task->updated_at = unix_time_ms();
+            persist(*task);
+            spdlog::info("torrent task {} paused", id);
+        }
     }
 
     void begin_allocate(Task &task, bool truncate) {
@@ -2525,7 +2760,12 @@ struct Engine::Impl {
                                            {"message", task.error_message}};
         }
         json["segments"] = nlohmann::json::array();
+        size_t limit = task.protocol == Protocol::BitTorrent ? 1024 : task.segments.size();
+        size_t emitted = 0;
         for (const auto &segment : task.segments) {
+            if (emitted >= limit) {
+                break;
+            }
             json["segments"].push_back(
                 nlohmann::json{{"index", segment.index},
                                {"begin", segment.begin},
@@ -2534,6 +2774,20 @@ struct Engine::Impl {
                                {"writtenNext", segment.written_next},
                                {"receivedNext", segment.received_next},
                                {"attempts", segment.attempts}});
+            ++emitted;
+        }
+        json["segmentsTruncated"] =
+            task.protocol == Protocol::BitTorrent && task.segments.size() > limit;
+        if (task.protocol == Protocol::BitTorrent) {
+            size_t verified = 0;
+            for (const auto &segment : task.segments) {
+                if (segment.durable_next >= segment.end) {
+                    ++verified;
+                }
+            }
+            json["torrent"] = nlohmann::json{{"name", path_to_utf8(task.final_path.filename())},
+                                             {"pieces", task.segments.size()},
+                                             {"verifiedPieces", verified}};
         }
         return json;
     }

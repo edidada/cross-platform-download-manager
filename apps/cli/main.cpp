@@ -184,7 +184,11 @@ int run_daemon(const Args &args) {
 
 cpdm::TaskSpec build_spec(const Args &args) {
     cpdm::TaskSpec spec;
+    spec.torrent_path = args.get("torrent");
     spec.url = !args.positional.empty() ? args.positional[0] : args.get("url");
+    if (spec.url.empty() && !spec.torrent_path.empty()) {
+        spec.url = spec.torrent_path;
+    }
     spec.output_dir = args.get("output");
     spec.filename = args.get("name");
     if (args.has("segments")) {
@@ -204,12 +208,16 @@ cpdm::TaskSpec build_spec(const Args &args) {
 int run_add(const Args &args) {
     auto spec = build_spec(args);
     if (spec.url.empty()) {
-        std::cerr << "error: add requires a URL\n";
+        std::cerr << "error: add requires a URL or --torrent PATH\n";
         return 2;
     }
     if (args.has("rpc")) {
         nlohmann::json params;
-        params["url"] = spec.url;
+        if (!spec.torrent_path.empty()) {
+            params["torrentPath"] = spec.torrent_path;
+        } else {
+            params["url"] = spec.url;
+        }
         nlohmann::json options;
         if (!spec.output_dir.empty()) {
             auto text = spec.output_dir.u8string();

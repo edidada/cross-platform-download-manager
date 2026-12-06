@@ -112,6 +112,30 @@ int cpdm_add(cpdm_engine *engine, const cpdm_task_spec *spec, cpdm_task_id *out)
     }
 }
 
+int cpdm_add_torrent(cpdm_engine *engine, const char *torrent_path,
+                     const char *output_dir, cpdm_task_id *out) {
+    if (engine == nullptr || torrent_path == nullptr || *torrent_path == '\0' ||
+        out == nullptr) {
+        return CPDM_ERR_INVALID_ARGUMENT;
+    }
+    try {
+        cpdm::TaskSpec spec;
+        spec.torrent_path = torrent_path;
+        spec.url = torrent_path;
+        if (output_dir != nullptr && *output_dir != '\0') {
+            spec.output_dir = std::filesystem::path(std::string(output_dir));
+        }
+        auto result = engine->engine->add(std::move(spec));
+        if (!result) {
+            return map_error(result.error());
+        }
+        *out = result.value();
+        return CPDM_OK;
+    } catch (...) {
+        return fail_exception("cpdm_add_torrent");
+    }
+}
+
 int cpdm_pause(cpdm_engine *engine, cpdm_task_id id) {
     if (engine == nullptr) {
         return CPDM_ERR_INVALID_ARGUMENT;

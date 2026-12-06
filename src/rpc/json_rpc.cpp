@@ -117,11 +117,15 @@ nlohmann::json RpcDispatcher::dispatch(const std::string &method,
                                        const nlohmann::json &params) {
     if (method == "cpdm.add") {
         const auto &object = object_params(params);
-        if (!object.contains("url") || !object["url"].is_string()) {
-            throw RpcException{-32602, "missing url"};
-        }
         TaskSpec spec;
-        spec.url = object["url"].get<std::string>();
+        if (object.contains("torrentPath") && object["torrentPath"].is_string()) {
+            spec.torrent_path = object["torrentPath"].get<std::string>();
+            spec.url = spec.torrent_path;
+        } else if (object.contains("url") && object["url"].is_string()) {
+            spec.url = object["url"].get<std::string>();
+        } else {
+            throw RpcException{-32602, "missing url or torrentPath"};
+        }
         if (object.contains("options")) {
             if (!object["options"].is_object()) {
                 throw RpcException{-32602, "options must be an object"};

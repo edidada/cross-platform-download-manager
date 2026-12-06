@@ -63,6 +63,9 @@ CPDM_API int cpdm_create(cpdm_engine **out);
 
 CPDM_API int cpdm_add(cpdm_engine *e, const cpdm_task_spec *spec,
                       cpdm_task_id *out);
+/* Adds a BitTorrent task from a local .torrent file. */
+CPDM_API int cpdm_add_torrent(cpdm_engine *e, const char *torrent_path,
+                              const char *output_dir, cpdm_task_id *out);
 CPDM_API int cpdm_pause(cpdm_engine *e, cpdm_task_id id);
 CPDM_API int cpdm_resume(cpdm_engine *e, cpdm_task_id id);
 CPDM_API int cpdm_cancel(cpdm_engine *e, cpdm_task_id id);

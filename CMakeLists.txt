@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.24)
 project(cpdm VERSION 0.1.0 LANGUAGES C CXX)
 
 option(CPDM_BUILD_TESTS "Build the CPDM test suite" ON)
+option(CPDM_BUILD_GUI "Build the Qt 6 desktop GUI" OFF)
 option(CPDM_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -95,7 +96,11 @@ target_sources(cpdm_core PRIVATE
     src/storage/disk_writer.cpp
     src/storage/writer_pool.cpp
     src/transport/bittorrent/bencode.cpp
+    src/transport/bittorrent/peer.cpp
+    src/transport/bittorrent/session.cpp
+    src/transport/bittorrent/storage.cpp
     src/transport/bittorrent/torrent_meta.cpp
+    src/transport/bittorrent/tracker.cpp
     src/transport/http/transport.cpp
 )
 
@@ -149,6 +154,27 @@ else()
     target_compile_options(cpdm PRIVATE -Wall -Wextra)
 endif()
 
+# ---------------------------------------------------------------- desktop GUI
+if(CPDM_BUILD_GUI)
+    find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
+    add_executable(cpdm-desktop
+        apps/desktop/main.cpp
+        apps/desktop/main_window.cpp
+        apps/desktop/main_window.hpp
+        apps/desktop/rpc_client.cpp
+        apps/desktop/rpc_client.hpp
+        apps/desktop/task_model.cpp
+        apps/desktop/task_model.hpp
+    )
+    set_target_properties(cpdm-desktop PROPERTIES AUTOMOC ON)
+    target_link_libraries(cpdm-desktop PRIVATE Qt6::Widgets Qt6::Network)
+    if(MSVC)
+        target_compile_options(cpdm-desktop PRIVATE /W3 /permissive- /utf-8)
+    else()
+        target_compile_options(cpdm-desktop PRIVATE -Wall -Wextra)
+    endif()
+endif()
+
 # ---------------------------------------------------------------- native messaging host
 add_executable(cpdm-native-host apps/native-host/main.cpp)
 target_include_directories(cpdm-native-host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -174,6 +200,7 @@ if(CPDM_BUILD_TESTS)
         tests/unit/test_token_bucket.cpp
         tests/unit/test_torrent_meta.cpp
         tests/unit/test_uri.cpp
+        tests/integration/test_bittorrent.cpp
         tests/integration/test_download.cpp
         tests/integration/test_ftp.cpp
         tests/integration/test_rpc.cpp
