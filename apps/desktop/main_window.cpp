@@ -288,16 +288,16 @@ void MainWindow::openSettings() {
     auto *limit = new QLineEdit(&dialog);
     limit->setText(QString::number(
         settings_.value("globalLimitBps", 0).toLongLong()));
-    auto *refresh = new QSpinBox(&dialog);
-    refresh->setRange(250, 10000);
-    refresh->setSingleStep(250);
-    refresh->setSuffix(QStringLiteral(" ms"));
-    refresh->setValue(settings_.value("refreshMs", 1000).toInt());
+    auto *refresh_interval = new QSpinBox(&dialog);
+    refresh_interval->setRange(250, 10000);
+    refresh_interval->setSingleStep(250);
+    refresh_interval->setSuffix(QStringLiteral(" ms"));
+    refresh_interval->setValue(settings_.value("refreshMs", 1000).toInt());
 
     layout->addRow(QStringLiteral("JSON-RPC endpoint"), endpoint);
     layout->addRow(QStringLiteral("Bearer token"), token);
     layout->addRow(QStringLiteral("Global limit (B/s)"), limit);
-    layout->addRow(QStringLiteral("Refresh interval"), refresh);
+    layout->addRow(QStringLiteral("Refresh interval"), refresh_interval);
 
     auto *buttons =
         new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
@@ -309,11 +309,11 @@ void MainWindow::openSettings() {
     }
 
     rpc_->setEndpoint(endpoint->text().trimmed(), token->text());
-    timer_->setInterval(refresh->value());
+    timer_->setInterval(refresh_interval->value());
     settings_.setValue("rpcUrl", endpoint->text().trimmed());
     settings_.setValue("token", token->text());
     settings_.setValue("globalLimitBps", limit->text().trimmed().toLongLong());
-    settings_.setValue("refreshMs", refresh->value());
+    settings_.setValue("refreshMs", refresh_interval->value());
     settings_.sync();
     rpc_->call(QStringLiteral("cpdm.setGlobalOptions"),
                QJsonObject{{"globalLimitBps", limit->text().trimmed().toLongLong()}},

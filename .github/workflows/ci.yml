@@ -70,6 +70,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Cache vcpkg packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\vcpkg\installed
+            C:\vcpkg\packages
+          key: vcpkg-windows-curl-ssh-static-md-v1
+
       - name: Install libcurl via vcpkg
         shell: pwsh
         run: |
