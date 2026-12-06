@@ -27,6 +27,8 @@ struct TaskRecord {
     std::string final_path;
     std::string part_path;
     std::string state;
+    std::string protocol = "http";
+    std::string torrent_path;
     std::optional<uint64_t> total_size;
     std::string etag;
     std::string last_modified;

@@ -28,6 +28,7 @@ struct EngineOptions {
     std::string proxy_password;
     int proxy_type = 0; // 0=HTTP, 1=SOCKS5, 2=SOCKS5h
     bool resume_on_start = true;
+    std::string ssh_known_hosts;
 };
 
 struct TaskSpec {
@@ -39,6 +40,7 @@ struct TaskSpec {
     int priority = 0;
     std::string expected_sha256;
     bool overwrite = false;
+    std::string torrent_path; // local .torrent file; implies BitTorrent
 };
 
 /* Owns the reactor thread, the libcurl multi handle, the disk I/O thread and

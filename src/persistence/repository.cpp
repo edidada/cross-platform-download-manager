@@ -113,6 +113,8 @@ void bind_task_fields(Statement &stmt, const TaskRecord &record, bool bind_id) {
     stmt.bind_text(index++, record.final_path);
     stmt.bind_text(index++, record.part_path);
     stmt.bind_text(index++, record.state);
+    stmt.bind_text(index++, record.protocol);
+    stmt.bind_text(index++, record.torrent_path);
     if (record.total_size.has_value()) {
         stmt.bind_int64(index++, static_cast<int64_t>(*record.total_size));
     } else {
@@ -214,6 +216,8 @@ CREATE TABLE tasks (
  final_path TEXT NOT NULL,
  part_path TEXT NOT NULL UNIQUE,
  state TEXT NOT NULL,
+ protocol TEXT NOT NULL DEFAULT 'http',
+ torrent_path TEXT,
  total_size INTEGER CHECK(total_size IS NULL OR total_size >= 0),
  etag TEXT,
  last_modified TEXT,
@@ -239,13 +243,24 @@ CREATE TABLE segments (
 );
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE INDEX idx_tasks_state_priority ON tasks(state,priority,created_at);
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 )sql";
         auto created = exec(db, migration);
         if (!created) {
             return fail<std::unique_ptr<Repository>>(ErrorCode::Io, created.error().message);
         }
-    } else if (user_version != 1) {
+    } else if (user_version == 1) {
+        const char *upgrade = R"sql(
+ALTER TABLE tasks ADD COLUMN protocol TEXT NOT NULL DEFAULT 'http';
+ALTER TABLE tasks ADD COLUMN torrent_path TEXT;
+PRAGMA user_version = 2;
+)sql";
+        auto upgraded = exec(db, upgrade);
+        if (!upgraded) {
+            return fail<std::unique_ptr<Repository>>(ErrorCode::Io,
+                                                     upgraded.error().message);
+        }
+    } else if (user_version != 2) {
         return fail<std::unique_ptr<Repository>>(
             ErrorCode::Io,
             "unsupported database schema version " + std::to_string(user_version));
@@ -267,10 +282,10 @@ Result<uint64_t> Repository::insert(TaskRecord record) {
         return begun.error();
     }
     Statement insert(db_,
-                     "INSERT INTO tasks (url, final_path, part_path, state, total_size, "
-                     "etag, last_modified, generation, priority, speed_limit, "
-                     "expected_sha256, error_code, created_at, updated_at) "
-                     "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+                     "INSERT INTO tasks (url, final_path, part_path, state, protocol, "
+                     "torrent_path, total_size, etag, last_modified, generation, priority, "
+                     "speed_limit, expected_sha256, error_code, created_at, updated_at) "
+                     "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
     if (!insert.ok()) {
         return make_error(ErrorCode::Io, "sqlite: " + insert.error());
     }
@@ -295,11 +310,13 @@ Result<void> Repository::save(const TaskRecord &record) {
     }
     Statement upsert(
         db_,
-        "INSERT INTO tasks (id, url, final_path, part_path, state, total_size, etag, "
-        "last_modified, generation, priority, speed_limit, expected_sha256, error_code, "
-        "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "INSERT INTO tasks (id, url, final_path, part_path, state, protocol, torrent_path, "
+        "total_size, etag, last_modified, generation, priority, speed_limit, "
+        "expected_sha256, error_code, created_at, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT(id) DO UPDATE SET url=excluded.url, final_path=excluded.final_path, "
-        "part_path=excluded.part_path, state=excluded.state, total_size=excluded.total_size, "
+        "part_path=excluded.part_path, state=excluded.state, protocol=excluded.protocol, "
+        "torrent_path=excluded.torrent_path, total_size=excluded.total_size, "
         "etag=excluded.etag, last_modified=excluded.last_modified, "
         "generation=excluded.generation, priority=excluded.priority, "
         "speed_limit=excluded.speed_limit, expected_sha256=excluded.expected_sha256, "
@@ -323,10 +340,10 @@ Result<void> Repository::save(const TaskRecord &record) {
 Result<std::vector<TaskRecord>> Repository::load_recoverable() {
     Statement stmt(
         db_,
-        "SELECT id, url, final_path, part_path, state, total_size, etag, last_modified, "
-        "generation, priority, speed_limit, expected_sha256, error_code, created_at, "
-        "updated_at FROM tasks WHERE state NOT IN ('COMPLETED','CANCELED','FAILED') "
-        "ORDER BY id");
+        "SELECT id, url, final_path, part_path, state, protocol, torrent_path, total_size, "
+        "etag, last_modified, generation, priority, speed_limit, expected_sha256, "
+        "error_code, created_at, updated_at FROM tasks "
+        "WHERE state NOT IN ('COMPLETED','CANCELED','FAILED') ORDER BY id");
     if (!stmt.ok()) {
         return make_error(ErrorCode::Io, "sqlite: " + stmt.error());
     }
@@ -345,18 +362,20 @@ Result<std::vector<TaskRecord>> Repository::load_recoverable() {
         record.final_path = stmt.column_text(2);
         record.part_path = stmt.column_text(3);
         record.state = stmt.column_text(4);
-        if (stmt.column_type(5) != SQLITE_NULL) {
-            record.total_size = static_cast<uint64_t>(stmt.column_int64(5));
+        record.protocol = stmt.column_text(5);
+        record.torrent_path = stmt.column_text(6);
+        if (stmt.column_type(7) != SQLITE_NULL) {
+            record.total_size = static_cast<uint64_t>(stmt.column_int64(7));
         }
-        record.etag = stmt.column_text(6);
-        record.last_modified = stmt.column_text(7);
-        record.generation = static_cast<int>(stmt.column_int64(8));
-        record.priority = static_cast<int>(stmt.column_int64(9));
-        record.speed_limit = static_cast<uint64_t>(stmt.column_int64(10));
-        record.expected_sha256 = stmt.column_text(11);
-        record.error_code = stmt.column_text(12);
-        record.created_at = stmt.column_int64(13);
-        record.updated_at = stmt.column_int64(14);
+        record.etag = stmt.column_text(8);
+        record.last_modified = stmt.column_text(9);
+        record.generation = static_cast<int>(stmt.column_int64(10));
+        record.priority = static_cast<int>(stmt.column_int64(11));
+        record.speed_limit = static_cast<uint64_t>(stmt.column_int64(12));
+        record.expected_sha256 = stmt.column_text(13);
+        record.error_code = stmt.column_text(14);
+        record.created_at = stmt.column_int64(15);
+        record.updated_at = stmt.column_int64(16);
 
         Statement segments(
             db_,

@@ -2,6 +2,7 @@
 
 #include "bandwidth/token_bucket.hpp"
 #include "common/log.hpp"
+#include "common/protocol.hpp"
 #include "common/time.hpp"
 #include "common/uri.hpp"
 #include "engine/task_state.hpp"
@@ -10,6 +11,7 @@
 #include "segment/planner.hpp"
 #include "storage/disk_writer.hpp"
 #include "storage/writer_pool.hpp"
+#include "transport/bittorrent/torrent_meta.hpp"
 #include "transport/http/transport.hpp"
 
 #include <curl/curl.h>
@@ -71,6 +73,8 @@ struct Transfer;
 struct Task {
     uint64_t id = 0;
     TaskSpec spec;
+    Protocol protocol = Protocol::Http;
+    std::string torrent_path;
     TaskState state = TaskState::Queued;
     uint64_t total_size = 0;
     bool size_known = false;
@@ -136,6 +140,7 @@ struct Transfer {
     uint64_t request_start = 0;
     uint64_t request_end = 0;
     uint64_t current_offset = 0;
+    bool use_resume = false;
     std::string range;
     curl_slist *headers = nullptr;
     char errbuf[CURL_ERROR_SIZE]{};
@@ -152,6 +157,8 @@ struct DoneTransfer {
     uint64_t current_offset = 0;
     uint64_t request_end = 0;
     CURLcode code = CURLE_OK;
+    curl_off_t content_length = -1;
+    long response_code = 0;
     std::string error;
     http::ResponseMeta meta;
 };
@@ -207,6 +214,68 @@ Result<void> ensure_directory(const std::filesystem::path &directory) {
                               ec.message());
     }
     return Result<void>();
+}
+
+bool starts_with_ci(std::string_view text, std::string_view prefix) {
+    if (text.size() < prefix.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < prefix.size(); ++i) {
+        char a = text[i];
+        char b = prefix[i];
+        if (a >= 'A' && a <= 'Z') {
+            a = static_cast<char>(a - 'A' + 'a');
+        }
+        if (b >= 'A' && b <= 'Z') {
+            b = static_cast<char>(b - 'A' + 'a');
+        }
+        if (a != b) {
+            return false;
+        }
+    }
+    return true;
+}
+
+Protocol detect_protocol(const TaskSpec &spec) {
+    if (!spec.torrent_path.empty()) {
+        return Protocol::BitTorrent;
+    }
+    if (starts_with_ci(spec.url, "magnet:") ||
+        starts_with_ci(spec.url, "file://") && has_torrent_suffix(spec.url) ||
+        (spec.url.find("://") == std::string::npos && has_torrent_suffix(spec.url))) {
+        return Protocol::BitTorrent;
+    }
+    if (starts_with_ci(spec.url, "ftp://") || starts_with_ci(spec.url, "ftps://")) {
+        return Protocol::Ftp;
+    }
+    if (starts_with_ci(spec.url, "sftp://") || starts_with_ci(spec.url, "scp://")) {
+        return Protocol::Sftp;
+    }
+    return Protocol::Http;
+}
+
+Result<std::string> resolve_torrent_path(const TaskSpec &spec) {
+    if (!spec.torrent_path.empty()) {
+        return spec.torrent_path;
+    }
+    if (starts_with_ci(spec.url, "magnet:")) {
+        return make_error(ErrorCode::NotSupported,
+                          "magnet links are not supported yet; provide a .torrent file");
+    }
+    std::string path = spec.url;
+    if (starts_with_ci(path, "file://")) {
+        path = percent_decode(std::string_view(path).substr(7));
+#ifdef _WIN32
+        if (path.size() > 2 && path[0] == '/' && path[2] == ':') {
+            path.erase(0, 1);
+        }
+#endif
+    }
+    if (path.find("://") != std::string::npos) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "torrent task requires a local .torrent file path");
+    }
+    return path;
 }
 
 } // namespace
@@ -486,6 +555,8 @@ struct Engine::Impl {
         record.final_path = path_to_utf8(task.final_path);
         record.part_path = path_to_utf8(task.part_path);
         record.state = to_string(task.state);
+        record.protocol = protocol_name(task.protocol);
+        record.torrent_path = task.torrent_path;
         if (task.size_known) {
             record.total_size = task.total_size;
         }
@@ -524,11 +595,16 @@ struct Engine::Impl {
             throw std::runtime_error(loaded.error().message);
         }
         for (auto &record : loaded.value()) {
-            auto parsed = parse_url(record.url);
-            if (!parsed) {
-                spdlog::warn("skipping task {} with invalid URL: {}", record.id,
-                             parsed.error().message);
-                continue;
+            Protocol protocol = protocol_from_name(record.protocol);
+            std::optional<ParsedUrl> parsed;
+            if (protocol != Protocol::BitTorrent) {
+                auto parsed_result = parse_url(record.url);
+                if (!parsed_result) {
+                    spdlog::warn("skipping task {} with invalid URL: {}", record.id,
+                                 parsed_result.error().message);
+                    continue;
+                }
+                parsed = parsed_result.value();
             }
             auto task = std::make_shared<Task>();
             task->id = record.id;
@@ -537,6 +613,9 @@ struct Engine::Impl {
             task->part_path = std::filesystem::path(record.part_path);
             task->spec.output_dir = task->final_path.parent_path();
             task->spec.filename = path_to_utf8(task->final_path.filename());
+            task->protocol = protocol;
+            task->torrent_path = record.torrent_path;
+            task->spec.torrent_path = record.torrent_path;
             task->total_size = record.total_size.value_or(0);
             task->size_known = record.total_size.has_value();
             task->unknown_length = !task->size_known;
@@ -548,7 +627,9 @@ struct Engine::Impl {
             task->expected_sha = record.expected_sha256;
             task->created_at = record.created_at;
             task->updated_at = record.updated_at;
-            task->host = parsed.value().host;
+            task->host = task->protocol == Protocol::BitTorrent
+                             ? std::string("bittorrent")
+                             : parsed->host;
             task->retry_count = 0;
             task->speed_sample_at = TaskClock::now();
             task->last_checkpoint = TaskClock::now();
@@ -567,8 +648,16 @@ struct Engine::Impl {
             std::error_code ec;
             task->has_part_file = std::filesystem::exists(task->part_path, ec);
             if (!task->has_part_file) {
-                task->segments.clear();
-                task->range_supported = false;
+                if (task->protocol == Protocol::BitTorrent) {
+                    for (auto &segment : task->segments) {
+                        segment.durable_next = segment.begin;
+                        segment.written_next = segment.begin;
+                        segment.received_next = segment.begin;
+                    }
+                } else {
+                    task->segments.clear();
+                    task->range_supported = false;
+                }
             }
             if (record.state == "FINALIZING") {
                 if (std::filesystem::exists(task->final_path, ec)) {
@@ -592,24 +681,50 @@ struct Engine::Impl {
     /* ---------------- command handlers ---------------- */
 
     Result<uint64_t> do_add(TaskSpec spec) {
-        auto parsed = parse_url(spec.url);
-        if (!parsed) {
-            return parsed.error();
+        Protocol protocol = detect_protocol(spec);
+        bt::TorrentMeta torrent_meta;
+        std::string torrent_path;
+        if (protocol == Protocol::BitTorrent) {
+            auto resolved = resolve_torrent_path(spec);
+            if (!resolved) {
+                return resolved.error();
+            }
+            torrent_path = resolved.value();
+            auto parsed_torrent = bt::parse_torrent_file(torrent_path);
+            if (!parsed_torrent) {
+                return parsed_torrent.error();
+            }
+            torrent_meta = std::move(parsed_torrent.value());
         }
-        if (!valid_sha256(normalize_sha256(spec.expected_sha256))) {
-            return make_error(ErrorCode::InvalidArgument,
-                              "expected SHA-256 must be 64 hexadecimal characters");
+
+        Result<ParsedUrl> parsed = make_error(ErrorCode::InvalidArgument, "unused");
+        if (protocol != Protocol::BitTorrent) {
+            parsed = parse_url(spec.url);
+            if (!parsed) {
+                return parsed.error();
+            }
+            if (!valid_sha256(normalize_sha256(spec.expected_sha256))) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "expected SHA-256 must be 64 hexadecimal characters");
+            }
         }
+
         std::filesystem::path output =
             spec.output_dir.empty() ? options.default_output_dir : spec.output_dir;
         auto dir = ensure_directory(output);
         if (!dir) {
             return dir.error();
         }
-        std::string name = spec.filename.empty() ? filename_from_url(spec.url)
-                                                 : sanitize_filename(spec.filename);
-        if (name.empty()) {
-            name = filename_from_url(spec.url);
+        std::string name;
+        if (protocol == Protocol::BitTorrent) {
+            name = spec.filename.empty() ? torrent_meta.name
+                                         : sanitize_filename(spec.filename);
+        } else {
+            name = spec.filename.empty() ? filename_from_url(spec.url)
+                                         : sanitize_filename(spec.filename);
+            if (name.empty()) {
+                name = filename_from_url(spec.url);
+            }
         }
         std::filesystem::path final_path = output / name;
         std::filesystem::path part_path = final_path;
@@ -626,10 +741,15 @@ struct Engine::Impl {
 
         int64_t now = unix_time_ms();
         TaskRecord record;
-        record.url = spec.url;
+        record.url = protocol == Protocol::BitTorrent ? torrent_path : spec.url;
         record.final_path = path_to_utf8(final_path);
         record.part_path = path_to_utf8(part_path);
         record.state = to_string(TaskState::Queued);
+        record.protocol = protocol_name(protocol);
+        if (protocol == Protocol::BitTorrent) {
+            record.torrent_path = torrent_path;
+            record.total_size = torrent_meta.total_size;
+        }
         record.generation = 1;
         record.priority = spec.priority;
         record.speed_limit = spec.speed_limit_bps;
@@ -648,13 +768,35 @@ struct Engine::Impl {
         task->spec = std::move(spec);
         task->spec.filename = name;
         task->spec.output_dir = output;
+        if (protocol == Protocol::BitTorrent) {
+            task->spec.url = torrent_path;
+            task->spec.torrent_path = torrent_path;
+            task->torrent_path = torrent_path;
+            task->protocol = Protocol::BitTorrent;
+            task->total_size = torrent_meta.total_size;
+            task->size_known = true;
+            task->range_supported = true;
+            task->host = "bittorrent";
+            for (size_t index = 0; index < torrent_meta.piece_count(); ++index) {
+                SegmentState piece;
+                piece.index = index;
+                piece.begin = static_cast<uint64_t>(index) * torrent_meta.piece_length;
+                piece.end = piece.begin + torrent_meta.piece_size(index);
+                piece.durable_next = piece.begin;
+                piece.written_next = piece.begin;
+                piece.received_next = piece.begin;
+                task->segments.push_back(piece);
+            }
+        } else {
+            task->protocol = protocol;
+            task->host = parsed.value().host;
+        }
         task->overwrite = task->spec.overwrite;
         task->expected_sha = record.expected_sha256;
         task->priority = record.priority;
         task->speed_limit = record.speed_limit;
         task->part_path = part_path;
         task->final_path = final_path;
-        task->host = parsed.value().host;
         task->created_at = now;
         task->updated_at = now;
         task->speed_sample_at = TaskClock::now();
@@ -663,7 +805,11 @@ struct Engine::Impl {
             bandwidth->set_task_limit(task->id, task->speed_limit);
         }
         tasks[task->id] = task;
-        spdlog::info("queued task {} -> {}", task->id, path_to_utf8(final_path));
+        if (protocol == Protocol::BitTorrent) {
+            persist(*task);
+        }
+        spdlog::info("queued {} task {} -> {}", protocol_name(protocol), task->id,
+                     path_to_utf8(final_path));
         return task->id;
     }
 
@@ -981,6 +1127,10 @@ struct Engine::Impl {
         task.error_code.clear();
         task.error_message.clear();
         persist(task);
+        if (task.protocol == Protocol::BitTorrent) {
+            start_bittorrent(task);
+            return;
+        }
         start_probe(task);
     }
 
@@ -993,7 +1143,9 @@ struct Engine::Impl {
         transfer->segment_index = -1;
         transfer->request_start = 0;
         transfer->request_end = 1;
-        transfer->range = "0-0";
+        if (task.protocol == Protocol::Http) {
+            transfer->range = "0-0";
+        }
         Transfer *raw = transfer.get();
         task.transfers.push_back(std::move(transfer));
         if (!start_easy(task, *raw)) {
@@ -1024,12 +1176,16 @@ struct Engine::Impl {
         transfer->request_start = start;
         transfer->request_end = segment.end;
         transfer->current_offset = start;
-        transfer->range = http::make_range_header(start, segment.end);
-
-        std::string validator = http::is_strong_etag(task.etag) ? task.etag : task.last_modified;
-        if (!validator.empty()) {
-            std::string header = "If-Range: " + validator;
-            transfer->headers = curl_slist_append(transfer->headers, header.c_str());
+        if (task.protocol == Protocol::Http) {
+            transfer->range = http::make_range_header(start, segment.end);
+            std::string validator =
+                http::is_strong_etag(task.etag) ? task.etag : task.last_modified;
+            if (!validator.empty()) {
+                std::string header = "If-Range: " + validator;
+                transfer->headers = curl_slist_append(transfer->headers, header.c_str());
+            }
+        } else {
+            transfer->use_resume = start > 0;
         }
 
         Transfer *raw = transfer.get();
@@ -1048,6 +1204,7 @@ struct Engine::Impl {
         transfer->request_start = 0;
         transfer->request_end = task.size_known ? task.total_size : 0;
         transfer->current_offset = task.stream_offset;
+        transfer->use_resume = task.protocol != Protocol::Http && task.stream_offset > 0;
         Transfer *raw = transfer.get();
         task.transfers.push_back(std::move(transfer));
         if (!start_easy(task, *raw)) {
@@ -1073,24 +1230,46 @@ struct Engine::Impl {
         curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 1L);
         curl_easy_setopt(easy, CURLOPT_MAXREDIRS, 10L);
         curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
-        curl_easy_setopt(easy, CURLOPT_ACCEPT_ENCODING, "identity");
+        if (task.protocol == Protocol::Http) {
+            curl_easy_setopt(easy, CURLOPT_ACCEPT_ENCODING, "identity");
+        }
         curl_easy_setopt(easy, CURLOPT_USERAGENT, "cpdm/0.1.0");
         curl_easy_setopt(easy, CURLOPT_NOPROGRESS, 1L);
         curl_easy_setopt(easy, CURLOPT_TCP_KEEPALIVE, 1L);
 #if LIBCURL_VERSION_NUM >= 0x073600
         curl_easy_setopt(easy, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L);
 #endif
+        const char *allowed_protocols = "http,https";
+        long allowed_mask = static_cast<long>(CURLPROTO_HTTP | CURLPROTO_HTTPS);
+        if (task.protocol == Protocol::Ftp) {
+            allowed_protocols = "ftp,ftps";
+            allowed_mask = static_cast<long>(CURLPROTO_FTP | CURLPROTO_FTPS);
+        } else if (task.protocol == Protocol::Sftp) {
+            allowed_protocols = "sftp";
+            allowed_mask = static_cast<long>(CURLPROTO_SFTP);
+        }
 #if LIBCURL_VERSION_NUM >= 0x075500
-        curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR, "http,https");
-        curl_easy_setopt(easy, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
+        curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR, allowed_protocols);
+        curl_easy_setopt(easy, CURLOPT_REDIR_PROTOCOLS_STR, allowed_protocols);
 #else
-        curl_easy_setopt(easy, CURLOPT_PROTOCOLS,
-                         static_cast<long>(CURLPROTO_HTTP | CURLPROTO_HTTPS));
-        curl_easy_setopt(easy, CURLOPT_REDIR_PROTOCOLS,
-                         static_cast<long>(CURLPROTO_HTTP | CURLPROTO_HTTPS));
+        curl_easy_setopt(easy, CURLOPT_PROTOCOLS, allowed_mask);
+        curl_easy_setopt(easy, CURLOPT_REDIR_PROTOCOLS, allowed_mask);
 #endif
-        if (!transfer.range.empty()) {
-            curl_easy_setopt(easy, CURLOPT_RANGE, transfer.range.c_str());
+        if (task.protocol == Protocol::Http) {
+            if (!transfer.range.empty()) {
+                curl_easy_setopt(easy, CURLOPT_RANGE, transfer.range.c_str());
+            }
+        } else {
+            if (transfer.probe) {
+                curl_easy_setopt(easy, CURLOPT_NOBODY, 1L);
+            } else if (transfer.use_resume) {
+                curl_easy_setopt(easy, CURLOPT_RESUME_FROM_LARGE,
+                                 static_cast<curl_off_t>(transfer.current_offset));
+            }
+            if (task.protocol == Protocol::Sftp && !options.ssh_known_hosts.empty()) {
+                curl_easy_setopt(easy, CURLOPT_SSH_KNOWNHOSTS,
+                                 options.ssh_known_hosts.c_str());
+            }
         }
         if (task.speed_limit > 0) {
             curl_easy_setopt(easy, CURLOPT_MAX_RECV_SPEED_LARGE,
@@ -1184,6 +1363,10 @@ struct Engine::Impl {
 
     void validate_headers(Transfer &transfer) {
         if (transfer.invalid) {
+            return;
+        }
+        Task *transfer_task = find_task(transfer.task_id);
+        if (transfer_task == nullptr || transfer_task->protocol != Protocol::Http) {
             return;
         }
         if (transfer.meta.status >= 300 && transfer.meta.status < 400) {
@@ -1318,9 +1501,15 @@ struct Engine::Impl {
                 curl_easy_cleanup(easy);
                 continue;
             }
+            curl_off_t content_length = -1;
+            curl_easy_getinfo(easy, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &content_length);
+            long response_code = 0;
+            curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &response_code);
             DoneTransfer done;
             done.task_id = transfer->task_id;
             done.segment_index = transfer->segment_index;
+            done.content_length = content_length;
+            done.response_code = response_code;
             done.probe = transfer->probe;
             done.headers_complete = transfer->headers_complete;
             done.invalid = transfer->invalid;
@@ -1379,6 +1568,11 @@ struct Engine::Impl {
         auto task = it->second;
 
         if (transfer.probe) {
+            if (task->protocol != Protocol::Http) {
+                finalize_simple_probe(*task, transfer.content_length, transfer.code,
+                                      transfer.error);
+                return;
+            }
             if (transfer.headers_complete) {
                 finalize_probe(*task, transfer.meta);
             } else {
@@ -1585,12 +1779,87 @@ struct Engine::Impl {
                        "probe returned HTTP " + std::to_string(status));
     }
 
+    void finalize_simple_probe(Task &task, curl_off_t length, CURLcode code,
+                               const std::string &error) {
+        if (code != CURLE_OK) {
+            handle_failure(task, 0, std::nullopt, code,
+                           error.empty() ? "protocol probe failed" : error);
+            return;
+        }
+        bool known = length >= 0;
+        uint64_t total = known ? static_cast<uint64_t>(length) : 0;
+        if (task.has_part_file) {
+            if (!known || !task.size_known || task.total_size != total) {
+                begin_restart(task, "remote resource size changed");
+                return;
+            }
+        }
+        task.etag.clear();
+        task.last_modified.clear();
+        if (!known) {
+            if (task.has_part_file) {
+                begin_restart(task, "remote size is unknown");
+                return;
+            }
+            task.range_supported = false;
+            task.size_known = false;
+            task.unknown_length = true;
+            task.total_size = 0;
+            task.segments.clear();
+            begin_allocate(task, true);
+            return;
+        }
+        task.total_size = total;
+        task.size_known = true;
+        task.unknown_length = false;
+        task.range_supported = true;
+        uint64_t durable = 0;
+        if (task.has_part_file && task.segments.size() == 1 &&
+            task.segments[0].end == total) {
+            durable = std::min(task.segments[0].durable_next, total);
+        }
+        task.segments.clear();
+        if (total > 0) {
+            SegmentState segment;
+            segment.index = 0;
+            segment.begin = 0;
+            segment.end = total;
+            segment.durable_next = durable;
+            segment.written_next = durable;
+            segment.received_next = durable;
+            task.segments.push_back(segment);
+        }
+        if (task.has_part_file && total > 0) {
+            task.writer = std::make_shared<DiskWriter>(task.part_path);
+            task.allocate_in_flight = true;
+            task.state = TaskState::Allocating;
+            task.updated_at = unix_time_ms();
+            persist(task);
+            WriterJob job;
+            job.kind = WriterJob::Kind::OpenExisting;
+            job.writer = task.writer;
+            job.task_id = task.id;
+            job.generation = task.generation;
+            job.size = total;
+            if (!writer_pool->submit(std::move(job))) {
+                task.allocate_in_flight = false;
+                fail_task(task, "INTERNAL", "writer queue rejected open job");
+            }
+            return;
+        }
+        begin_allocate(task, true);
+    }
+
     uint64_t committed_bytes(const Task &task) const {
         uint64_t total = 0;
         for (const auto &segment : task.segments) {
             total += segment.durable_next - segment.begin;
         }
         return total;
+    }
+
+    void start_bittorrent(Task &task) {
+        fail_task(task, "BT_UNAVAILABLE", "BitTorrent session is not initialized");
     }
 
     void begin_allocate(Task &task, bool truncate) {
@@ -2212,6 +2481,8 @@ struct Engine::Impl {
         json["id"] = task.id;
         json["url"] = task.spec.url;
         json["state"] = to_string(task.state);
+        json["protocol"] = protocol_name(task.protocol);
+        json["torrentPath"] = task.torrent_path;
         uint64_t written = 0;
         uint64_t received = 0;
         uint64_t durable = 0;

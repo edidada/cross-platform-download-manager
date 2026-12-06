@@ -55,10 +55,23 @@ Result<ParsedUrl> parse_url(std::string_view url) {
     }
     ParsedUrl parsed;
     parsed.scheme = to_lower_ascii(url.substr(0, scheme_end));
-    if (parsed.scheme != "http" && parsed.scheme != "https") {
-        return make_error(ErrorCode::NotSupported, "only http and https URLs are supported");
+    if (parsed.scheme == "http") {
+        parsed.port = 80;
+    } else if (parsed.scheme == "https") {
+        parsed.secure = true;
+        parsed.port = 443;
+    } else if (parsed.scheme == "ftp") {
+        parsed.port = 21;
+    } else if (parsed.scheme == "ftps") {
+        parsed.secure = true;
+        parsed.port = 990;
+    } else if (parsed.scheme == "sftp") {
+        parsed.secure = true;
+        parsed.port = 22;
+    } else {
+        return make_error(ErrorCode::NotSupported,
+                          "unsupported URL scheme: " + parsed.scheme);
     }
-    parsed.secure = parsed.scheme == "https";
 
     std::string_view rest = url.substr(scheme_end + 3);
     auto authority_end = rest.find_first_of("/?#");
@@ -105,8 +118,6 @@ Result<ParsedUrl> parse_url(std::string_view url) {
         if (!parse_port(port_text, parsed.port)) {
             return make_error(ErrorCode::InvalidArgument, "invalid port");
         }
-    } else {
-        parsed.port = parsed.secure ? 443 : 80;
     }
 
     if (tail.empty()) {

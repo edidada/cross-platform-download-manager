@@ -79,6 +79,7 @@ add_library(cpdm_core STATIC)
 target_sources(cpdm_core PRIVATE
     src/common/log.cpp
     src/common/net.cpp
+    src/common/sha1.cpp
     src/common/sha256.cpp
     src/common/uri.cpp
     src/bandwidth/token_bucket.cpp
@@ -92,6 +93,8 @@ target_sources(cpdm_core PRIVATE
     src/segment/planner.cpp
     src/storage/disk_writer.cpp
     src/storage/writer_pool.cpp
+    src/transport/bittorrent/bencode.cpp
+    src/transport/bittorrent/torrent_meta.cpp
     src/transport/http/transport.cpp
 )
 
@@ -150,13 +153,17 @@ if(CPDM_BUILD_TESTS)
     enable_testing()
     add_executable(cpdm_tests
         tests/test_main.cpp
+        tests/unit/test_bencode.cpp
         tests/unit/test_planner.cpp
         tests/unit/test_retry.cpp
+        tests/unit/test_sha1.cpp
         tests/unit/test_sha256.cpp
         tests/unit/test_state_machine.cpp
         tests/unit/test_token_bucket.cpp
+        tests/unit/test_torrent_meta.cpp
         tests/unit/test_uri.cpp
         tests/integration/test_download.cpp
+        tests/integration/test_ftp.cpp
         tests/integration/test_rpc.cpp
     )
     target_include_directories(cpdm_tests PRIVATE
